@@ -1,7 +1,7 @@
 name: cacador-planilha
 
 # O Caçador de Obras roda no PC (Codex + gpt-6-astra pela assinatura) e publica
-# cacador_saida/recomendadas.json. Este workflow grava a aba `Obras Recomendadas` da PLANILHA
+# cacador_saida/recomendadas.json. Este workflow grava as abas (Manhwa, Manhua, Mangá) da PLANILHA
 # PRÓPRIA do caçador (id em cacador_saida/planilha.json), separada do tracker, com a conta de serviço que já está nos Secrets (o PC não tem credencial do Google).
 on:
   push:
