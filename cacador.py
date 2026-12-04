@@ -1214,7 +1214,6 @@ def _regras_out(sid):
         {"updateDimensionProperties": {"range": {"sheetId": sid, "dimension": "COLUMNS", "startIndex": n - 1,
                                                  "endIndex": n}, "properties": {"hiddenByUser": True},
                                        "fields": "hiddenByUser"}},          # ID: só para o Peguei andar junto
-        {"setDataValidation": {"range": cols(0, 1), "rule": {"condition": {"type": "BOOLEAN"}}}},
         fmt(0, n, {"textFormat": {"fontSize": 12}, "verticalAlignment": "MIDDLE", "wrapStrategy": "WRAP"},
             "userEnteredFormat.textFormat.fontSize,userEnteredFormat.verticalAlignment,userEnteredFormat.wrapStrategy"),
         fmt(2, 3, {"textFormat": {"fontSize": 15, "bold": True}, "numberFormat": {"type": "NUMBER", "pattern": "0.0"}},
@@ -1224,11 +1223,61 @@ def _regras_out(sid):
         fmt(7, 8, {"textFormat": {"fontSize": 11}, "verticalAlignment": "MIDDLE"},
             "userEnteredFormat.textFormat.fontSize,userEnteredFormat.verticalAlignment"),
         fmt(8, 10, {"horizontalAlignment": "CENTER"}, "userEnteredFormat.horizontalAlignment"),
-        {"addConditionalFormatRule": {"index": 0, "rule": {
-            "ranges": [cols(0, n)],
-            "booleanRule": {"condition": {"type": "CUSTOM_FORMULA", "values": [{"userEnteredValue": "=$A2=TRUE"}]},
-                            "format": {"backgroundColor": {"red": 0.85, "green": 0.92, "blue": 0.83}}}}}},
     ]
+
+
+PEGUEI, NAO_QUERO = "Peguei", "Não quero"
+TAB_RECUSADAS = "Recusadas"                 # aba oculta: o "Não quero" vale mesmo depois que a obra sai das 250 linhas
+HEADER_RECUSADAS = ["ID", "Obra", "Desde"]
+
+
+def _marca(v):
+    """valor da coluna A -> "Peguei" | "Não quero" | "" (a caixinha antiga marcada vira Peguei)."""
+    v = (v or "").strip()
+    return PEGUEI if v in ("TRUE", "VERDADEIRO", PEGUEI) else NAO_QUERO if v == NAO_QUERO else ""
+
+
+def _regras_marca(ss, ws):
+    """Coluna A = lista (Peguei / Não quero), linha verde ou vermelha. Refeito a cada gravação: a aba não
+    é recriada (o link do dono aponta para ela), então as regras antigas saem aqui."""
+    n = len(HEADER_OUT)
+    corpo = {"sheetId": ws.id, "startRowIndex": 1, "endRowIndex": MAX_LINHAS_OUT + 1}
+    meta = ss.fetch_sheet_metadata({"fields": "sheets(properties.sheetId,conditionalFormats)"})
+    antigas = next((len(s.get("conditionalFormats", [])) for s in meta["sheets"]
+                    if s["properties"]["sheetId"] == ws.id), 0)
+
+    def cor(valor, fundo):
+        return {"addConditionalFormatRule": {"index": 0, "rule": {
+            "ranges": [{**corpo, "startColumnIndex": 0, "endColumnIndex": n}],
+            "booleanRule": {"condition": {"type": "CUSTOM_FORMULA",
+                                          "values": [{"userEnteredValue": f'=$A2="{valor}"'}]},
+                            "format": {"backgroundColor": fundo}}}}}
+    ss.batch_update({"requests": [
+        *({"deleteConditionalFormatRule": {"sheetId": ws.id, "index": i}} for i in reversed(range(antigas))),
+        {"updateDimensionProperties": {"range": {"sheetId": ws.id, "dimension": "COLUMNS", "startIndex": 0,
+                                                 "endIndex": 1}, "properties": {"pixelSize": 115},
+                                       "fields": "pixelSize"}},
+        {"setDataValidation": {"range": {**corpo, "startColumnIndex": 0, "endColumnIndex": 1}, "rule": {
+            "condition": {"type": "ONE_OF_LIST", "values": [{"userEnteredValue": PEGUEI},
+                                                            {"userEnteredValue": NAO_QUERO}]},
+            "showCustomUi": True, "strict": True}}},
+        cor(PEGUEI, {"red": 0.85, "green": 0.92, "blue": 0.83}),
+        cor(NAO_QUERO, {"red": 0.96, "green": 0.80, "blue": 0.80}),
+    ]})
+
+
+def _gravar_recusadas(ss, recusadas, index):
+    """recusadas = {id: [obra, desde]} -> aba oculta `Recusadas`. -> id da aba."""
+    import gspread
+    try:
+        ws = ss.worksheet(TAB_RECUSADAS)
+    except gspread.WorksheetNotFound:
+        ws = ss.add_worksheet(title=TAB_RECUSADAS, rows=1000, cols=len(HEADER_RECUSADAS), index=index)
+        ss.batch_update({"requests": [{"updateSheetProperties": {
+            "properties": {"sheetId": ws.id, "hidden": True}, "fields": "hidden"}}]})
+    ws.clear()
+    ws.update([HEADER_RECUSADAS] + [[i, *v] for i, v in recusadas.items()], "A1", value_input_option="RAW")
+    return ws.id
 
 
 PLANILHA_ARQ = Path(__file__).parent / "cacador_saida" / "planilha.json"   # {"id": "<id da planilha do caçador>"}
@@ -1255,24 +1304,45 @@ def tirar_aba_do_tracker(gc):
 
 def gravar_planilha(abas, gerado="", gc=None):
     """Planilha própria do caçador (id em cacador_saida/planilha.json): uma aba por tipo de obra
-    (`Manhwa e Manhua`, `Mangá`). O Peguei acompanha a obra pelo ID (a aba é reescrita e reordenada)."""
+    (`Manhwa e Manhua`, `Mangá`). A coluna A (Peguei / Não quero) acompanha a obra pelo ID (a aba é
+    reescrita e reordenada). "Não quero" pinta a linha de vermelho, manda a obra para o fim da aba e fica
+    guardado na aba oculta `Recusadas`; limpar a célula desfaz a recusa."""
     import gspread
     import novas_obras as NO
     gc = gc or _cliente_google()
     ss = gc.open_by_key(json.loads(PLANILHA_ARQ.read_text(encoding="utf-8"))["id"])
-    peguei = {}
-    for ws in ss.worksheets():             # Peguei de qualquer aba (inclusive da antiga `Obras Recomendadas`)
-        for r in ws.get_all_values()[1:]:
-            if r and r[-1] and r[0] == "TRUE":
-                peguei[r[-1]] = "TRUE"
+    marca, vistas, recusadas = {}, set(), {}
+    for ws in ss.worksheets():
+        vals = ws.get_all_values()
+        if ws.title == TAB_RECUSADAS:
+            recusadas = {r[0]: (r[1:3] + ["", ""])[:2] for r in vals[1:] if r and r[0]}
+            continue
+        for r in vals[1:]:
+            if not (r and r[-1]):
+                continue
+            if ws.title in abas and vals[0] == HEADER_OUT:   # aba do caçador: vale o que está lá, até o vazio
+                vistas.add(r[-1])
+                if _marca(r[0]):
+                    marca[r[-1]] = _marca(r[0])
+            elif _marca(r[0]) == PEGUEI:   # Peguei de qualquer outra aba (a `Caça ao vivo`, a antiga)
+                marca.setdefault(r[-1], PEGUEI)
+    hoje = datetime.now(BRT).strftime("%d/%m/%Y")
+    nomes = {str(l["id"]): l.get("obra") or "" for ls in abas.values() for l in ls}
+    recusadas = {**{i: v for i, v in recusadas.items() if i not in vistas},      # fora da aba: a recusa continua
+                 **{i: [nomes.get(i) or recusadas.get(i, [""])[0], recusadas.get(i, ["", hoje])[1] or hoje]
+                    for i, m in marca.items() if m == NAO_QUERO}}
+    for i in recusadas:                    # obra recusada que voltou para a lista
+        marca[i] = NAO_QUERO
     total, feitas = 0, set()
     for i, (titulo, ls) in enumerate(abas.items()):
         ws = NO._ensure_tab(ss, titulo, HEADER_OUT, rows=MAX_LINHAS_OUT + 1, index=i,
                             widths=[70, 130, 70, 280, 70, 240, 260, 560, 150, 90, 300, 60],
                             center_cols=(0, 1, 2, 4, 8, 9), link_col=None, extra=_regras_out)
         ws.batch_clear([f"A2:K{MAX_LINHAS_OUT + 1}"])
+        _regras_marca(ss, ws)
+        ls = sorted(ls[:MAX_LINHAS_OUT], key=lambda l: marca.get(str(l["id"])) == NAO_QUERO)   # recusadas no fim
 
-        linhas_ = [[peguei.get(str(l["id"]), "FALSE"), f'=IMAGE("{l["capa"]}")' if l.get("capa") else "",
+        linhas_ = [[marca.get(str(l["id"]), ""), f'=IMAGE("{l["capa"]}")' if l.get("capa") else "",
                     l["nota"], ("⭐ " if l.get("arquetipo") else "") + l["obra"], str(l.get("caps") or ""),
                     l.get("yt_curto") or "—", l.get("prova_curta") or "—", dossie_curto(l.get("dossie")), "", "",
                     l.get("tipo_historia") or "", str(l["id"])]
@@ -1295,6 +1365,7 @@ def gravar_planilha(abas, gerado="", gc=None):
         total += len(linhas_)
         feitas.add(ws.id)
     feitas.add(gravar_ranking_tipos(ss, len(abas)))
+    feitas.add(_gravar_recusadas(ss, recusadas, len(abas) + 1))
     for outra in ss.worksheets():          # aba vazia da planilha nova e a antiga `Obras Recomendadas` saem
         if outra.id not in feitas and (outra.title in ABAS_ANTIGAS or not any(c for r in outra.get_values("A1:C3") for c in r)):
             ss.del_worksheet(outra)
