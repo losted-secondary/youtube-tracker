@@ -1,4 +1,5 @@
 import os
+import sys
 import json
 import re
 import unicodedata
@@ -15,6 +16,7 @@ import postagens
 import descobrir
 import confirmacao
 import novas_obras
+import abas_tipo
 
 SHEET_ID = "1ordgWcnAmJpxAVD8qXy0dXjhgqu5Y_g2LkJFnzxA9f0"
 SHEET_TAB = "todos"
@@ -533,6 +535,13 @@ def main():
     # aba `intro` (Manhwa Void + Tobs Manhwa). Por ultimo, pra ja pegar os videos novos
     # e os nomes do comick desta rodada; ela rele as duas abas por conta propria.
     intro.sync(spreadsheet)
+
+    # trackers separados por tipo (aba `mangá`): canais proprios, mesmo formato da `todos`.
+    # Independente: se quebrar, nao pode derrubar o sync principal.
+    try:
+        abas_tipo.sync(yt, spreadsheet, now_utc, full_sweep, sys.modules[__name__])
+    except Exception as e:
+        print(f"[abas_tipo] ERRO: {e}")
 
     # calendario de postagens (Juicy/Senzu) -> aba `postagens` + Discord. Independente do
     # resto: se quebrar, nao pode derrubar o sync principal.
