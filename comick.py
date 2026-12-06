@@ -126,12 +126,32 @@ def best_match(obra, results):
             if cand == target:
                 return item
             score = SequenceMatcher(None, target, cand).ratio()
-            # nome digitado truncado ("Regressor's Tale of Cultivatio") ainda casa
-            if cand.startswith(target) or target.startswith(cand):
-                score = max(score, 0.90 if min(len(cand), len(target)) >= 10 else score)
+            # nome digitado truncado ("Regressor's Tale of Cultivatio") ainda casa. So nesse
+            # sentido: titulo MAIS CURTO que o digitado e outra obra ("The Delivery Man", adulta,
+            # nao e "The Delivery Man from Martial World" -- erro de 06/12/2026).
+            if cand.startswith(target):
+                score = max(score, 0.90 if len(target) >= 10 else score)
             if score > best_score:
                 best, best_score = item, score
     return best if best_score >= MATCH_MIN else None
+
+
+def nomes_suspeitos(obra, cell):
+    """True quando os nomes alternativos gravados parecem ser de OUTRA obra: algum deles e so o
+    comeco do nome do video e nenhum bate com o nome inteiro. Foi assim que o video do Tobs de
+    "The Delivery Man from Martial World" virou prova da obra adulta "The Delivery Man"."""
+    # "A / B", "A - B", "A (B)", "A or B", "A || B", "A: subtitulo"; e tira "1~65", "45 chaps" do fim
+    partes = re.split(r"\s*/\s*|\s+[-–—]\s+|\s*\|+\s*|\s*[()\[\]:]\s*|\s+or\s+", obra or "", flags=re.I)
+    partes = [re.sub(r"[\s_]*\d+\s*(~\s*\d+)?[\s_]*(ch|chaps?|chapters?)?\s*$", "", x, flags=re.I) for x in partes]
+    alvos = [a for a in dict.fromkeys(normalize(clean_query(x)) for x in [obra or ""] + partes) if a]
+    nomes = [normalize(n) for n in (cell or "").split(SEP)]
+    nomes = [n for n in nomes if n and n != normalize(NOT_FOUND)]
+    if not alvos or not nomes:
+        return False
+    for alvo in alvos:
+        if any(n == alvo or n.startswith(alvo) or SequenceMatcher(None, alvo, n).ratio() >= MATCH_MIN for n in nomes):
+            return False
+    return any(alvo.startswith(n + " ") for alvo in alvos for n in nomes)
 
 
 def lookup(obra, session):
@@ -221,7 +241,7 @@ def write_names(sheet, resolved):
                 col.append([cell])
                 wrote += 1
                 continue
-        col.append([atual])   # nunca sobrescreve o que ja esta la
+        col.append([atual])   # nunca sobrescreve o que ja esta la 
     if wrote:
         sheet.update(col, f"H2:H{len(fresh)}", raw=True)
     return wrote
