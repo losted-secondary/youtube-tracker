@@ -111,6 +111,11 @@ OBRA_PATTERN = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 OBRA_BLACKLIST = re.compile(r"in the comments?|pinned|below|see below", re.IGNORECASE)
+# Um indicativo de onde procurar não é o nome da obra.
+OBRA_VIDEO_POINTER = re.compile(
+    r"at\s+the\s+(?:start|beginning|end)\s+of\s+(?:the|this)\s+(?:video|recap)[.!?]?",
+    re.IGNORECASE,
+)
 
 
 def extract_obra_from_text(text):
@@ -131,7 +136,7 @@ def extract_obra_from_text(text):
         return None
     if name.lower().startswith(("http", "manhwa recap", "the manhwa")):
         return None
-    if OBRA_BLACKLIST.search(name):
+    if OBRA_BLACKLIST.search(name) or OBRA_VIDEO_POINTER.fullmatch(name):
         return None
     return name
 
